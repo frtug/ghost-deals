@@ -2,6 +2,10 @@ import "dotenv/config";
 import type { Deal } from "./deals.js";
 
 const MAX_EMBEDS_PER_MESSAGE = 10;
+const STORE_LOGOS: Record<Deal["store"], string> = {
+  Steam: "https://images.weserv.nl/?url=cdn.simpleicons.org%2Fsteam%2FFFFFFF&output=png&w=128",
+  Epic: "https://images.weserv.nl/?url=cdn.simpleicons.org%2Fepicgames%2FFFFFFF&output=png&w=128",
+};
 
 function formatDate(value: string): string {
   return new Date(value).toLocaleString("en-US", {
@@ -32,8 +36,12 @@ function toEmbed(deal: Deal) {
   return {
     title: `${deal.isFree ? "🎁" : "🔥"} ${deal.title}`.slice(0, 256),
     url: deal.url,
-    description: `🎮 **${deal.store === "Epic" ? "Epic Games Store" : "Steam"}**\n\n${price}`.slice(0, 4096),
+    description: price.slice(0, 4096),
     color: deal.isFree ? 0x57f287 : 0xff8a3d,
+    author: {
+      name: deal.store === "Epic" ? "Epic Games Store" : "Steam",
+      icon_url: STORE_LOGOS[deal.store],
+    },
     fields: [
       { name: " Availability", value: timing, inline: false },
       { name: "🔗 Open deal", value: `[View on ${deal.store}](${deal.url})`, inline: true },
