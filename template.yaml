@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Ghost Game Deals API
+
+Parameters:
+  DiscordWebhookUrl:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Discord webhook URL. Leave blank to disable notifications.
+
+Globals:
+  HttpApi:
+    Auth:
+      EnableIamAuthorizer: true
+      DefaultAuthorizer: AWS_IAM
+
+Resources:
+  DealHistoryTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: game-deals-history
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+
+  DealCheckerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/dealChecker.handler
+      Runtime: nodejs24.x
+      Architectures:
+        - arm64
+      MemorySize: 256
+      Timeout: 30
+      Environment:
+        Variables:
+          DEALS_TABLE_NAME: !Ref DealHistoryTable
+          DISCORD_WEBHOOK_URL: !Ref DiscordWebhookUrl
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+              Resource: !GetAtt DealHistoryTable.Arn
+      Events:
+        GetDeals:
+          Type: HttpApi
+          Properties:
+            Path: /deals
+            Method: GET
+        CheckDealsEveryTwelveHours:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(12 hours)
+            State: ENABLED
+            FlexibleTimeWindow:
+              Mode: "OFF"
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/handlers/dealChecker.ts
+        Format: cjs
+        Target: es2022
+        Sourcemap: true
+
+Outputs:
+  DealsApiUrl:
+    Description: IAM-authenticated URL for the deals endpoint
+    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/deals"
+  DealHistoryTableName:
+    Description: DynamoDB table storing the latest deal snapshot
+    Value: !Ref DealHistoryTable
