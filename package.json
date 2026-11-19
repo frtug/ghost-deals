@@ -1,14 +1,17 @@
 {
   "name": "ghost-game-deals",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Local-first Steam and Epic Games deal checker",
+  "description": "Discord bot that posts Steam and Epic free games and deals above 60% off",
   "type": "module",
   "scripts": {
-    "dev": "tsx src/handlers/dealChecker.ts",
-    "typecheck": "tsc --noEmit",
+    "dev": "tsx src/local.ts",
+    "dev:dry": "tsx src/local.ts --dry-run",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "build": "tsc",
-    "sam:build": "sam build"
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "test:live": "LIVE_TESTS=1 node --import tsx --test test/live.test.ts",
+    "sam:build": "npm run typecheck && npm test && sam build"
   },
   "engines": {
     "node": ">=20"

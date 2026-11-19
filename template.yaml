@@ -1,13 +1,18 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Ghost Game Deals API
+Description: Ghost Game Deals - posts free games and deals above 60% off (Steam, Epic, Xbox, Nintendo) to Discord
 
 Parameters:
   DiscordWebhookUrl:
     Type: String
     Default: ""
     NoEcho: true
-    Description: Optional Discord webhook URL. Leave blank to disable notifications.
+    Description: Discord webhook for PC deals (Steam, Epic). Leave blank to disable that channel.
+  DiscordConsoleWebhookUrl:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Discord webhook for console deals (Xbox, Nintendo). Leave blank to disable that channel.
 
 Globals:
   HttpApi:
@@ -29,6 +34,9 @@ Resources:
       KeySchema:
         - AttributeName: pk
           KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
       SSESpecification:
         SSEEnabled: true
 
@@ -41,17 +49,22 @@ Resources:
       Architectures:
         - arm64
       MemorySize: 256
-      Timeout: 30
+      Timeout: 60
       Environment:
         Variables:
           DEALS_TABLE_NAME: !Ref DealHistoryTable
           DISCORD_WEBHOOK_URL: !Ref DiscordWebhookUrl
+          DISCORD_CONSOLE_WEBHOOK_URL: !Ref DiscordConsoleWebhookUrl
+          MIN_DISCOUNT_PERCENT: "60"
+          REPOST_COOLDOWN_DAYS: "30"
+          MAX_POSTS_PER_RUN: "25"
       Policies:
         - Version: "2012-10-17"
           Statement:
             - Effect: Allow
               Action:
                 - dynamodb:GetItem
+                - dynamodb:BatchGetItem
                 - dynamodb:PutItem
               Resource: !GetAtt DealHistoryTable.Arn
       Events:
@@ -67,6 +80,8 @@ Resources:
             State: ENABLED
             FlexibleTimeWindow:
               Mode: "OFF"
+            RetryPolicy:
+              MaximumRetryAttempts: 2
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -78,8 +93,8 @@ Resources:
 
 Outputs:
   DealsApiUrl:
-    Description: IAM-authenticated URL for the deals endpoint
+    Description: IAM-authenticated, read-only preview of qualifying deals (never posts to Discord)
     Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/deals"
   DealHistoryTableName:
-    Description: DynamoDB table storing the latest deal snapshot
+    Description: DynamoDB table remembering which games were already posted
     Value: !Ref DealHistoryTable
