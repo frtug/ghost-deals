@@ -13,12 +13,31 @@ Parameters:
     Default: ""
     NoEcho: true
     Description: Discord webhook for console deals (Xbox, Nintendo). Leave blank to disable that channel.
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    Default: "*"
+    Description: Websites allowed to call GET /deals from a browser, e.g. https://mysite.com,https://www.mysite.com. "*" allows any site.
+  ApiRateLimitPerSecond:
+    Type: Number
+    Default: 5
+    Description: Steady-state requests per second allowed on GET /deals (extra requests get HTTP 429).
+  ApiBurstLimit:
+    Type: Number
+    Default: 20
+    Description: Short bursts of requests allowed on GET /deals.
 
 Globals:
   HttpApi:
-    Auth:
-      EnableIamAuthorizer: true
-      DefaultAuthorizer: AWS_IAM
+    # GET /deals is public and read-only (it never posts to Discord), so browsers can call it.
+    CorsConfiguration:
+      AllowOrigins: !Ref AllowedOrigins
+      AllowMethods:
+        - GET
+      MaxAge: 600
+    # Rate limit for the whole API, so nobody can run up the Lambda bill.
+    DefaultRouteSettings:
+      ThrottlingRateLimit: !Ref ApiRateLimitPerSecond
+      ThrottlingBurstLimit: !Ref ApiBurstLimit
 
 Resources:
   DealHistoryTable:
@@ -93,8 +112,8 @@ Resources:
 
 Outputs:
   DealsApiUrl:
-    Description: IAM-authenticated, read-only preview of qualifying deals (never posts to Discord)
+    Description: "Public, read-only JSON list of current deals (never posts to Discord). Filters: ?type=pc|console ?store=Steam,Epic,Xbox,Nintendo ?free=true"
     Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/deals"
   DealHistoryTableName:
-    Description: DynamoDB table remembering which games were already posted
+    Description: DynamoDB table with the posted-games history and the latest deal list
     Value: !Ref DealHistoryTable

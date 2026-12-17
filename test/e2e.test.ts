@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { loadSettings, type Settings } from "../src/config.js";
 import { FileHistoryStore } from "../src/database/localStore.js";
+import { FileSnapshotStore } from "../src/database/snapshot.js";
 import { handler, runDealCheck } from "../src/handlers/dealChecker.js";
 import type { DiscordMessage } from "../src/services/discord.js";
 import {
@@ -19,10 +20,22 @@ import {
 const WEBHOOK = "https://discord.test/api/webhooks/123/abc";
 const CONSOLE_WEBHOOK = "https://discord.test/api/webhooks/456/console";
 const NOW = new Date("2026-11-19T12:00:00Z");
-const ACTIVE = [{ startDate: "2026-11-12T16:00:00.000Z", endDate: "2026-11-26T16:00:00.000Z" }];
+const DAY = 86_400_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+/** xbox.com writes dates as "MM/DD/YYYY HH:mm:ss" (UTC). */
+const xboxDate = (ms: number) => {
+  const d = new Date(ms);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${two(d.getUTCMonth() + 1)}/${two(d.getUTCDate())}/${d.getUTCFullYear()} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())}`;
+};
 
-/** A mutable fake internet the tests can change between runs. */
-function createWorld() {
+/**
+ * A mutable fake internet the tests can change between runs. Offer dates are relative to `base`
+ * (Epic's freebie runs until base + 7 days 4 hours), so tests using the real clock never go stale.
+ */
+function createWorld(base = NOW) {
+  const t = base.getTime();
+  const ACTIVE = [{ startDate: iso(t - 7 * DAY), endDate: iso(t + 7 * DAY + 4 * 3_600_000) }];
   return {
     steamSpecials: [
       steamRow({ appId: 100, title: "Mega Sale RPG", discount: 85, finalCents: 52400, original: "₹3,499.00", final: "₹524.00" }),
@@ -37,13 +50,13 @@ function createWorld() {
       epicElement({ id: "e3", title: "Coming Soon", original: 50000, final: 50000, fmtOriginal: "₹500.00", fmtFinal: "₹500.00" }),
     ] as unknown[],
     xbox: [
-      xboxProduct({ id: "9XB1", title: "Shared Indie", msrp: 1000, price: 100, discount: 90 }),
-      xboxProduct({ id: "9XB2", title: "Xbox Only Hit", msrp: 4000, price: 1000, discount: 75 }),
-      xboxProduct({ id: "9XB3", title: "Meh Xbox Sale", msrp: 1000, price: 500, discount: 50 }),
+      xboxProduct({ id: "9XB1", title: "Shared Indie", msrp: 1000, price: 100, discount: 90, end: xboxDate(t + 5 * DAY) }),
+      xboxProduct({ id: "9XB2", title: "Xbox Only Hit", msrp: 4000, price: 1000, discount: 75, end: xboxDate(t + 5 * DAY) }),
+      xboxProduct({ id: "9XB3", title: "Meh Xbox Sale", msrp: 1000, price: 500, discount: 50, end: xboxDate(t + 5 * DAY) }),
     ],
     nintendo: [
-      nintendoProduct({ nsuid: "7001", title: "Shared Indie", regular: 20, final: 4 }),
-      nintendoProduct({ nsuid: "7002", title: "Switch DLC", regular: 10, final: 1, dlcType: "Individual" }),
+      nintendoProduct({ nsuid: "7001", title: "Shared Indie", regular: 20, final: 4, end: iso(t + 11 * DAY) }),
+      nintendoProduct({ nsuid: "7002", title: "Switch DLC", regular: 10, final: 1, dlcType: "Individual", end: iso(t + 11 * DAY) }),
     ],
     steamStatus: 200,
     epicStatus: 200,
@@ -86,7 +99,7 @@ describe("end-to-end deal run", () => {
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "ggd-e2e-"));
-    settings = { ...loadSettings({}), webhookUrl: WEBHOOK, historyFile: join(dir, "posted.json") };
+    settings = { ...loadSettings({}), webhookUrl: WEBHOOK, historyFile: join(dir, "posted.json"), snapshotFile: join(dir, "snapshot.json") };
     world = createWorld();
     mock = install(world);
   });
@@ -149,9 +162,11 @@ describe("end-to-end deal run", () => {
     assert.match(summary.failedStores[0]!, /^Epic: Epic \(IN\) returned HTTP 503/);
   });
 
-  it("fails loudly (so Lambda reports an error) when both stores are down, and posts nothing", async () => {
+  it("fails loudly (so Lambda reports an error) when every store is down, and posts nothing", async () => {
     world.epicStatus = 500;
     world.steamStatus = 500;
+    world.xboxStatus = 500;
+    world.nintendoStatus = 500;
     await assert.rejects(run(), /All stores failed/);
     assert.equal(posts(mock.requests).length, 0);
   });
@@ -185,18 +200,22 @@ describe("end-to-end deal run", () => {
     assert.equal(new Set(postedTitles(mock.requests)).size, 4);
   });
 
-  it("without any webhook: scrapes nothing, posts nothing, records nothing", async () => {
+  it("without any webhook: still refreshes the saved deal list, but posts and records nothing", async () => {
     settings.webhookUrl = undefined;
     const summary = await run();
-    assert.equal(summary.found, 0);
-    assert.equal(mock.requests.length, 0);
+    assert.equal(summary.found, 7, "4 PC + 3 console deals");
+    assert.equal(posts(mock.requests).length, 0);
+    assert.equal((await new FileSnapshotStore(settings.snapshotFile).get())!.deals.length, 7);
     settings.webhookUrl = WEBHOOK;
     assert.equal((await run()).posted, 4, "deals still go out once a webhook is configured");
   });
 
-  it("PC-only setup never scrapes the console stores", async () => {
-    await run();
-    assert.ok(!mock.requests.some((r) => /xbox\.com|nintendo\.com/.test(r.url)));
+  it("PC-only setup posts only PC deals (console deals are still saved for the website)", async () => {
+    const summary = await run();
+    assert.equal(summary.channels.console, undefined);
+    assert.equal(posts(mock.requests, CONSOLE_WEBHOOK).length, 0);
+    const saved = await new FileSnapshotStore(settings.snapshotFile).get();
+    assert.deepEqual([...new Set(saved!.deals.map((d) => d.store))].sort(), ["Epic", "Nintendo", "Steam", "Xbox"]);
   });
 
   it("every Discord payload is valid and mention-safe", async () => {
@@ -222,7 +241,7 @@ describe("end-to-end: separate PC and console channels", () => {
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "ggd-console-"));
-    settings = { ...loadSettings({}), webhookUrl: WEBHOOK, consoleWebhookUrl: CONSOLE_WEBHOOK, historyFile: join(dir, "posted.json") };
+    settings = { ...loadSettings({}), webhookUrl: WEBHOOK, consoleWebhookUrl: CONSOLE_WEBHOOK, historyFile: join(dir, "posted.json"), snapshotFile: join(dir, "snapshot.json") };
     world = createWorld();
     mock = install(world);
   });
@@ -271,12 +290,12 @@ describe("end-to-end: separate PC and console channels", () => {
     assert.match(summary.failedStores.join(), /Nintendo: Nintendo \(US\) returned HTTP 500/);
   });
 
-  it("console-only setup never scrapes Steam or Epic", async () => {
+  it("console-only setup posts only console deals", async () => {
     settings.webhookUrl = undefined;
     const summary = await run();
     assert.equal(summary.channels.pc, undefined);
     assert.equal(summary.channels.console!.posted, 3);
-    assert.ok(!mock.requests.some((r) => /steampowered|epicgames/.test(r.url)));
+    assert.equal(posts(mock.requests).length, 0);
   });
 
   it("caps posts per channel independently", async () => {
@@ -297,9 +316,9 @@ describe("Lambda handler", () => {
     dir = await mkdtemp(join(tmpdir(), "ggd-lambda-"));
     process.env = {
       ...savedEnv, DISCORD_WEBHOOK_URL: WEBHOOK, DISCORD_CONSOLE_WEBHOOK_URL: CONSOLE_WEBHOOK,
-      DEALS_FILE: join(dir, "posted.json"), DEALS_TABLE_NAME: "",
+      DEALS_FILE: join(dir, "posted.json"), DEALS_SNAPSHOT_FILE: join(dir, "snapshot.json"), DEALS_TABLE_NAME: "",
     };
-    mock = install(createWorld());
+    mock = install(createWorld(new Date()));
   });
   afterEach(async () => {
     mock.restore();
@@ -307,21 +326,84 @@ describe("Lambda handler", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("GET /deals returns a read-only JSON preview and never posts to Discord", async () => {
-    const response = await handler({ requestContext: { http: { method: "GET" } }, rawPath: "/deals" }) as { statusCode: number; body: string };
+  type Http = { statusCode: number; headers: Record<string, string>; body: string };
+  const get = async (query?: Record<string, string>) => {
+    const response = await handler({ requestContext: { http: { method: "GET" } }, rawPath: "/deals", queryStringParameters: query }) as Http;
+    return { ...response, json: JSON.parse(response.body) };
+  };
+  const storeCalls = () => mock.requests.filter((r) => !r.url.startsWith("https://discord.test/")).length;
+
+  it("GET /deals before any scheduled run: checks the stores once, saves the list, never posts to Discord", async () => {
+    const response = await get();
     assert.equal(response.statusCode, 200);
-    const body = JSON.parse(response.body);
-    assert.equal(body.count, 7, "4 PC + 3 console deals");
-    assert.equal(body.deals.length, 7);
+    assert.equal(response.json.count, 7, "4 PC + 3 console deals");
+    assert.equal(response.json.deals.length, 7);
+    assert.equal(response.headers["cache-control"], "public, max-age=300");
     assert.equal(posts(mock.requests).length + posts(mock.requests, CONSOLE_WEBHOOK).length, 0);
+
+    const callsAfterFirst = storeCalls();
+    await get();
+    await get();
+    assert.equal(storeCalls(), callsAfterFirst, "later requests are served from the saved list");
   });
 
-  it("GET /deals returns 500 with a message when every store is down", async () => {
+  it("GET /deals serves what the scheduled run saved, without touching the stores", async () => {
+    await handler({});
+    const before = storeCalls();
+    const response = await get();
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json.count, 7);
+    assert.ok(Date.parse(response.json.updatedAt) > 0);
+    assert.equal(storeCalls(), before);
+  });
+
+  it("GET /deals filters by store, channel and free", async () => {
+    await handler({});
+    const titles = (body: { deals: Array<{ store: string; title: string }> }) => body.deals.map((d) => `${d.store}:${d.title}`);
+    assert.deepEqual(titles((await get({ store: "xbox" })).json), ["Xbox:Shared Indie", "Xbox:Xbox Only Hit"]);
+    assert.deepEqual(titles((await get({ store: "Steam,Epic", free: "true" })).json), ["Epic:Epic Freebie", "Epic:Shared Indie", "Steam:Steam Giveaway"]);
+    assert.equal((await get({ channel: "console" })).json.count, 3);
+    assert.equal((await get({ channel: "pc", free: "false" })).json.count, 1);
+  });
+
+  it("GET /deals tags each deal pc/console and splits the list with ?type=", async () => {
+    await handler({});
+    const all = (await get()).json;
+    assert.ok(all.deals.every((d: { store: string; type: string }) => d.type === (["Steam", "Epic"].includes(d.store) ? "pc" : "console")));
+    assert.deepEqual(all.counts, { total: 7, pc: 4, console: 3, free: 3, byStore: { Steam: 2, Epic: 2, Xbox: 2, Nintendo: 1 } });
+
+    const pc = (await get({ type: "pc" })).json;
+    assert.deepEqual(pc.filters, { type: "pc" });
+    assert.deepEqual(pc.deals.map((d: { store: string }) => d.store).sort(), ["Epic", "Epic", "Steam", "Steam"]);
+
+    const xbox = (await get({ type: "console", store: "Xbox" })).json;
+    assert.deepEqual(xbox.deals.map((d: { title: string }) => d.title), ["Shared Indie", "Xbox Only Hit"]);
+    assert.deepEqual(xbox.counts.byStore, { Steam: 0, Epic: 0, Xbox: 2, Nintendo: 0 });
+
+    const steamOnly = (await get({ type: "pc", store: "steam" })).json;
+    assert.deepEqual(steamOnly.deals.map((d: { title: string }) => d.title), ["Steam Giveaway", "Mega Sale RPG"]);
+  });
+
+  it("GET /deals rejects impossible or misspelled filters", async () => {
+    const mismatch = await get({ type: "pc", store: "Xbox" });
+    assert.equal(mismatch.statusCode, 400);
+    assert.match(mismatch.json.message, /Xbox is a console store/);
+    assert.equal((await get({ tpye: "pc" })).statusCode, 400);
+  });
+
+  it("GET /deals rejects bad filters with HTTP 400", async () => {
+    assert.equal((await get({ store: "Playstation" })).statusCode, 400);
+    assert.match((await get({ channel: "mobile" })).json.message, /pc.*console/);
+    assert.equal((await get({ free: "yes" })).statusCode, 400);
+  });
+
+  it("GET /deals returns a generic 503 (no internals) when nothing is saved and every store is down", async () => {
     mock.restore();
     mock = mockFetch([[() => true, () => new Response("x", { status: 502 })]]);
-    const response = await handler({ requestContext: {} }) as { statusCode: number; body: string };
-    assert.equal(response.statusCode, 500);
-    assert.match(JSON.parse(response.body).message, /All stores failed/);
+    const response = await get();
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.json.message, "Deals are temporarily unavailable. Try again later.");
+    assert.doesNotMatch(response.body, /HTTP 502|steampowered|epicgames/);
   });
 
   it("scheduled invocation posts to Discord, and a second invocation posts nothing", async () => {

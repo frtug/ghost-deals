@@ -14,6 +14,8 @@ export interface Settings {
   /** DynamoDB table for posted history. When unset, a local JSON file is used. */
   tableName?: string;
   historyFile: string;
+  /** Local file for the latest deal list served by GET /deals (DynamoDB is used when tableName is set). */
+  snapshotFile: string;
 }
 
 function intFromEnv(value: string | undefined, fallback: number, min: number, max: number): number {
@@ -34,6 +36,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     consoleWebhookUrl: env.DISCORD_CONSOLE_WEBHOOK_URL?.trim() || undefined,
     tableName: env.DEALS_TABLE_NAME?.trim() || undefined,
     historyFile: resolve(env.DEALS_FILE?.trim() || "data/posted-deals.json"),
+    snapshotFile: resolve(env.DEALS_SNAPSHOT_FILE?.trim() || "data/deals-snapshot.json"),
   };
 }
 
