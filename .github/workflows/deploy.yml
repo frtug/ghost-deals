@@ -1,0 +1,69 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  deploy:
+    needs: test
+    # Pull requests only run the tests. AWS also rejects any branch other than main.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # One deploy at a time, and never cancel one halfway through.
+    concurrency:
+      group: deploy-sam-app
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # lets this job ask AWS for short-lived credentials
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: aws-actions/setup-sam@341eee193f458fa5aae5d52c94b0c5cf3a1c5a52 # v3
+        with:
+          use-installer: true
+          version: 1.166.2
+      - run: npm ci
+      - name: Build
+        run: PATH="$PWD/node_modules/.bin:$PATH" sam build
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+          mask-aws-account-id: true
+      # Stack name, bucket and region come from samconfig.toml. The Discord webhooks are
+      # not passed here: CloudFormation keeps the values already stored in the stack.
+      - name: Deploy
+        run: sam deploy --no-confirm-changeset --no-fail-on-empty-changeset --no-disable-rollback
+      - name: Check the live API
+        run: |
+          url=$(aws cloudformation describe-stacks --stack-name sam-app \
+            --query "Stacks[0].Outputs[?OutputKey=='DealsApiUrl'].OutputValue" --output text)
+          curl --fail --silent --show-error --max-time 60 --retry 3 --retry-all-errors "$url?type=pc" \
+            | jq -e '.status == "ok"'

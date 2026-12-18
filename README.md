@@ -149,3 +149,19 @@ Do not commit the webhook URLs. For production, store them in AWS Secrets Manage
 - **Store pages can change.** Xbox and Nintendo are read from the data embedded in their public sales pages. If either site is redesigned, that collector fails with a clear error ("…no longer contains product data"), and the other stores keep posting. `npm run test:live` catches this before a deploy.
 - **The console stores only list the deals on their sales pages:** about 25 on Xbox and about 95 on Nintendo. These are the deals each store chooses to feature, not every discounted game.
 - **PlayStation is not included.** The PlayStation Store's deals page loads its list in the browser from Sony's private API; there is no public page or API with prices to read. Adding it means either a third-party price API with your own key, or Sony's private web API, which is unofficial and can break or be blocked at any time.
+
+## Automatic deploys
+
+[`deploy.yml`](.github/workflows/deploy.yml) runs on GitHub Actions:
+
+- **Pull request to `main`:** typecheck and tests only.
+- **Push to `main`:** typecheck and tests, then `sam build`, `sam deploy` and a check of the live API. If a test fails, nothing is deployed. If the deploy fails, CloudFormation rolls back.
+
+GitHub signs in to AWS with short-lived credentials, so no AWS keys are stored. The Discord webhooks aren't in GitHub either: each deploy keeps the values already in the stack.
+
+One-time setup:
+
+1. Create the AWS role: `aws cloudformation deploy --region ap-south-1 --stack-name github-deploy-role --template-file infra/github-deploy-role.yaml --capabilities CAPABILITY_IAM`
+2. Copy the stack's `DeployRoleArn` output into a GitHub repository secret named `AWS_DEPLOY_ROLE_ARN`.
+
+To change a webhook, run `sam deploy --guided` on your own machine.

@@ -8,6 +8,7 @@ confirm_changeset = true
 capabilities = "CAPABILITY_IAM"
 image_repositories = []
 disable_rollback = true
+parameter_overrides = "AllowedOrigins=\"*\" ApiRateLimitPerSecond=\"5\" ApiBurstLimit=\"20\""
 
 [default.global.parameters]
 region = "ap-south-1"
